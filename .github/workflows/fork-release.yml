@@ -1,0 +1,149 @@
+name: Build fork release
+
+on:
+  schedule:
+    - cron: "47 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: fork-release
+
+jobs:
+  # Runs upstream code (gradle): no secret, nothing to write to.
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.tag.outputs.release }}
+      upstream: ${{ steps.tag.outputs.upstream }}
+      version_code: ${{ steps.version.outputs.code }}
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: fork
+          persist-credentials: false
+
+      - name: Find latest upstream tag
+        id: tag
+        run: |
+          rev=$(cat fork/fork/REVISION)
+          up=$(git ls-remote --tags --refs https://github.com/yuliskov/SmartTube.git \
+            | sed 's#.*refs/tags/##' | grep -E '^[0-9]+\.[0-9]+[a-z]?$' | sort -V | tail -n1)
+          # the tag name comes from another repository and ends up in commands
+          [[ $up =~ ^[0-9]+\.[0-9]+[a-z]?$ && $rev =~ ^[1-9][0-9]?$ ]] || { echo "Unexpected tag or revision: $up $rev"; exit 1; }
+          echo "upstream=$up" >> "$GITHUB_OUTPUT"
+          echo "release=$up-fork.$rev" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if already released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.tag.outputs.release }}
+        run: |
+          if gh release view "$RELEASE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: steps.check.outputs.skip != 'true'
+        with:
+          repository: yuliskov/SmartTube
+          ref: refs/tags/${{ steps.tag.outputs.upstream }}
+          path: src
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Apply fork patches
+        if: steps.check.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          git config user.name fork-ci && git config user.email fork-ci@localhost
+          # upstream files use CRLF; a conflict fails loudly: refresh the patch against the new tag
+          git am --keep-cr ../fork/fork/*.patch
+
+      - name: Set the fork version
+        id: version
+        if: steps.check.outputs.skip != 'true'
+        env:
+          RELEASE: ${{ steps.tag.outputs.release }}
+        working-directory: src
+        run: |
+          f=smarttubetv/build.gradle
+          rev=$(cat ../fork/fork/REVISION)
+          up=$(sed -n '0,/versionCode /s/.*versionCode \([0-9]*\).*/\1/p' $f)
+          [[ $up =~ ^[0-9]+$ ]]
+          code=$((up * 100 + rev))
+          sed -i "0,/versionCode $up/s//versionCode $code/; 0,/versionName \"[^\"]*\"/s//versionName \"$RELEASE\"/" $f
+          grep -q "versionCode $code" $f && grep -q "versionName \"$RELEASE\"" $f
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        if: steps.check.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Test and build
+        if: steps.check.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          ./gradlew :common:testStstableDebugUnitTest --tests '*SyncMergeTest' --no-daemon
+          ./gradlew :smarttubetv:assembleStstableRelease --no-daemon
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.check.outputs.skip != 'true'
+        with:
+          name: unsigned
+          path: src/smarttubetv/build/outputs/apk/ststable/release/*.apk
+          if-no-files-found: error
+
+  # Holds the signing key: runs nothing from upstream.
+  release:
+    needs: build
+    if: needs.build.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned
+          path: unsigned
+
+      - name: Sign
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/key.p12"
+          mkdir signed
+          for abi in armeabi-v7a arm64-v8a universal; do
+            apk=(unsigned/*_"$abi".apk)
+            "$tools/zipalign" -f -p 4 "${apk[0]}" aligned.apk
+            "$tools/apksigner" sign --ks "$RUNNER_TEMP/key.p12" --ks-pass env:KEYSTORE_PASSWORD \
+              --out "signed/SmartTube-fork_$abi.apk" aligned.apk
+          done
+          rm "$RUNNER_TEMP/key.p12" signed/*.idsig 2>/dev/null || true
+
+      - name: Publish with the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.build.outputs.release }}
+          UPSTREAM: ${{ needs.build.outputs.upstream }}
+          CODE: ${{ needs.build.outputs.version_code }}
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/SmartTube-fork"
+          jq -n --arg base "$base" --arg name "$RELEASE" --arg up "$UPSTREAM" --argjson code "$CODE" '{
+              package: {
+                "downloadUrlList_armeabi-v7a": [$base + "_armeabi-v7a.apk"],
+                "downloadUrlList_arm64-v8a": [$base + "_arm64-v8a.apk"],
+                downloadUrlList: [$base + "_universal.apk"]
+              },
+              ($name): { versionCode: $code, changelog: ["SmartTube " + $up + " + serveur personnel"] }
+            }' > update.json
+          gh release create "$RELEASE" signed/*.apk update.json -R "$GITHUB_REPOSITORY" --latest \
+            --target "$GITHUB_SHA" --title "$RELEASE" \
+            --notes "SmartTube $UPSTREAM + fork patches (see fork/)."

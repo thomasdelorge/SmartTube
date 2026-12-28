@@ -1,0 +1,1154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Delorge <contact@thomasdelorge.fr>
+Date: Mon, 28 Dec 2026 21:35:10 +0100
+Subject: [PATCH] feat: sync with a personal libretube-server
+
+Subscriptions both ways (without a Google account), watched and hidden
+videos, and positions. See home/TODO.md#163.
+
+Signed-off-by: Thomas Delorge <contact@thomasdelorge.fr>
+---
+ .../common/app/models/data/VideoGroup.java    |   6 +
+ .../app/presenters/BrowsePresenter.java       |   4 +
+ .../app/presenters/PlaybackPresenter.java     |   2 +
+ .../dialogs/menu/VideoMenuPresenter.java      |  51 ++
+ .../common/misc/AppDataSourceManager.java     |   3 +
+ .../common/personalserver/PersonalServer.java | 559 ++++++++++++++++++
+ .../PersonalServerController.java             | 143 +++++
+ .../PersonalServerSettingsPresenter.java      |  61 ++
+ .../common/personalserver/SyncMerge.java      |  53 ++
+ .../main/res/values-fr/personal_server.xml    |  14 +
+ .../src/main/res/values/personal_server.xml   |  14 +
+ .../common/personalserver/SyncMergeTest.java  |  52 ++
+ 12 files changed, 962 insertions(+)
+ create mode 100644 common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java
+ create mode 100644 common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerController.java
+ create mode 100644 common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java
+ create mode 100644 common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMerge.java
+ create mode 100644 common/src/main/res/values-fr/personal_server.xml
+ create mode 100644 common/src/main/res/values/personal_server.xml
+ create mode 100644 common/src/test/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMergeTest.java
+
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/VideoGroup.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/VideoGroup.java
+index 5e353a0cc..ab2eec610 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/VideoGroup.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/VideoGroup.java
+@@ -7,6 +7,7 @@ import com.liskovsoft.sharedutils.helpers.Helpers;
+ import com.liskovsoft.sharedutils.mylogger.Log;
+ import com.liskovsoft.sharedutils.prefs.GlobalPreferences;
+ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService;
++import com.liskovsoft.smartyoutubetv2.common.personalserver.PersonalServer;
+ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService.State;
+ import com.liskovsoft.smartyoutubetv2.common.prefs.BlockedChannelData;
+ 
+@@ -503,6 +504,11 @@ public class VideoGroup {
+             video.sync(state);
+         }
+ 
++        PersonalServer server = PersonalServer.instance(GlobalPreferences.context());
++        if (server != null && !server.apply(video, getType())) {
++            return false;
++        }
++
+         mVideos.add(idx, video);
+         return true;
+     }
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java
+index 379019716..84c1451a8 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java
+@@ -39,6 +39,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
+ import com.liskovsoft.smartyoutubetv2.common.misc.AppDataSourceManager;
+ import com.liskovsoft.smartyoutubetv2.common.misc.BrowseProcessorManager;
+ import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
++import com.liskovsoft.smartyoutubetv2.common.personalserver.PersonalServer;
+ import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager.AccountChangeListener;
+ import com.liskovsoft.smartyoutubetv2.common.prefs.AccountsData;
+ import com.liskovsoft.smartyoutubetv2.common.prefs.BlockedChannelData;
+@@ -120,6 +121,8 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
+             return;
+         }
+ 
++        PersonalServer.instance(getContext()).sync(); // at app start, onViewResumed may not fire
++
+         updateSections();
+ 
+         // Move default focus
+@@ -138,6 +141,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
+     @Override
+     public void onViewResumed() {
+         super.onViewResumed();
++        PersonalServer.instance(getContext()).sync();
+ 
+         refreshIfNeeded();
+     }
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/PlaybackPresenter.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/PlaybackPresenter.java
+index 114c4548d..eb5efcdb3 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/PlaybackPresenter.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/PlaybackPresenter.java
+@@ -1,5 +1,6 @@
+ package com.liskovsoft.smartyoutubetv2.common.app.presenters;
+ 
++import com.liskovsoft.smartyoutubetv2.common.personalserver.PersonalServerController;
+ import android.annotation.SuppressLint;
+ import android.app.Activity;
+ import android.content.Context;
+@@ -57,6 +58,7 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
+         super(context);
+ 
+         // NOTE: position matters!!!
++        mEventListeners.add(new PersonalServerController()); // before VideoStateController, which restores the position
+         mEventListeners.add(new VideoStateController());
+         mEventListeners.add(new SuggestionsController());
+         mEventListeners.add(new VideoLoaderController());
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java
+index cc99ed1ab..e6414062b 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java
+@@ -30,6 +30,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.dialogs.menu.provide
+ import com.liskovsoft.smartyoutubetv2.common.app.views.ChannelUploadsView;
+ import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
+ import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
++import com.liskovsoft.smartyoutubetv2.common.personalserver.PersonalServer;
+ import com.liskovsoft.smartyoutubetv2.common.misc.StreamReminderService;
+ import com.liskovsoft.smartyoutubetv2.common.prefs.BlockedChannelData;
+ import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
+@@ -192,6 +193,8 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
+             }
+         }
+ 
++        appendPersonalServerButtons();
++
+         if (!mDialogPresenter.isEmpty()) {
+             String title = mVideo != null ? mVideo.getTitle() : null;
+             // No need to add author because: 1) This could be a channel card. 2) This info isn't so important.
+@@ -213,6 +216,8 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
+             }
+         }
+ 
++        appendPersonalServerButtons();
++
+         if (!mDialogPresenter.isEmpty()) {
+             String title = mVideo != null ? mVideo.getTitle() : null;
+             mDialogPresenter.showDialog(title);
+@@ -609,12 +614,58 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
+                 UiOptionItem.from(getContext().getString(R.string.mark_as_watched), optionItem -> {
+                     MediaServiceManager.instance().updateHistory(mVideo, mVideo.getDurationMs());
+                     mVideo.markFullyViewed();
++                    PersonalServer.instance(getContext()).mark(mVideo, "seen");
+                     VideoStateService.instance(getContext()).save(new State(mVideo, mVideo.getDurationMs()));
+                     Playlist.instance().sync(mVideo);
+                     mDialogPresenter.closeDialog();
+                 }));
+     }
+ 
++    private void appendPersonalServerButtons() {
++        PersonalServer server = PersonalServer.instance(getContext());
++
++        if (mVideo == null || !mVideo.hasVideo() || !server.isConfigured()) {
++            return;
++        }
++
++        String state = server.getState(mVideo.videoId);
++
++        if (!"seen".equals(state) && !mIsMarkAsWatchedButtonEnabled) {
++            appendPersonalServerButton(R.string.personal_server_seen, "seen");
++        }
++
++        if (!"hidden".equals(state)) {
++            appendPersonalServerButton(R.string.personal_server_hide, "hidden");
++        }
++
++        if ("seen".equals(state) || "hidden".equals(state)) {
++            appendPersonalServerButton(R.string.personal_server_clear, "none");
++        }
++    }
++
++    private void appendPersonalServerButton(int label, String state) {
++        mDialogPresenter.appendSingleButton(UiOptionItem.from(getContext().getString(label), optionItem -> {
++            Video video = mVideo;
++
++            if ("seen".equals(state)) {
++                video.markFullyViewed();
++                VideoStateService.instance(getContext()).save(new State(video, video.getDurationMs()));
++            } else if ("none".equals(state)) {
++                VideoStateService.instance(getContext()).removeByVideoId(video.videoId);
++                video.markNotViewed();
++            }
++
++            PersonalServer.instance(getContext()).mark(video, state);
++
++            if ("hidden".equals(state) && mCallback != null
++                    && (video.belongsToHome() || video.belongsToSubscriptions())) {
++                mCallback.onItemAction(video, VideoMenuCallback.ACTION_REMOVE);
++            }
++
++            mDialogPresenter.closeDialog();
++        }));
++    }
++
+     private void appendShareLinkButton() {
+         if (!mIsShareLinkButtonEnabled) {
+             return;
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/misc/AppDataSourceManager.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/misc/AppDataSourceManager.java
+index 5e3ed0317..5af7d5b69 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/misc/AppDataSourceManager.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/misc/AppDataSourceManager.java
+@@ -9,6 +9,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.AboutSimple
+ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.AccountSettingsPresenter;
+ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.AutoFrameRateSettingsPresenter;
+ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.BackupSettingsPresenter;
++import com.liskovsoft.smartyoutubetv2.common.personalserver.PersonalServerSettingsPresenter;
+ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.SponsorBlockSettingsPresenter;
+ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.DeArrowSettingsPresenter;
+ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.GeneralSettingsPresenter;
+@@ -65,6 +66,8 @@ public class AppDataSourceManager {
+                 context.getString(R.string.content_block_provider), () -> SponsorBlockSettingsPresenter.instance(context).show(), R.drawable.settings_block));
+         settingItems.add(new SettingsItem(
+                 context.getString(R.string.dearrow_provider), () -> DeArrowSettingsPresenter.instance(context).show(), R.drawable.settings_dearrow));
++        settingItems.add(new SettingsItem(
++                context.getString(R.string.personal_server), () -> PersonalServerSettingsPresenter.instance(context).show(), R.drawable.settings_cast));
+         settingItems.add(new SettingsItem(
+                 context.getString(R.string.app_backup_restore), () -> BackupSettingsPresenter.instance(context).show(), R.drawable.settings_backup));
+ 
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java
+new file mode 100644
+index 000000000..c8ad3053d
+--- /dev/null
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java
+@@ -0,0 +1,559 @@
++package com.liskovsoft.smartyoutubetv2.common.personalserver;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import com.liskovsoft.mediaserviceinterfaces.data.ItemGroup;
++import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
++import com.liskovsoft.sharedutils.mylogger.Log;
++import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
++import com.liskovsoft.youtubeapi.channelgroups.ChannelGroupServiceImpl;
++import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.Charset;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.Iterator;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * Two-way sync with a libretube-server instance: subscriptions, watched and hidden videos, positions.<br/>
++ * Everything that can't be sent stays on the TV and leaves with the next sync.
++ */
++public final class PersonalServer {
++    private static final String TAG = PersonalServer.class.getSimpleName();
++    private static final Charset UTF_8 = Charset.forName("UTF-8");
++    private static final long SYNC_INTERVAL_MS = 60_000;
++    private static final String KEY_URL = "url";
++    private static final String KEY_TOKEN = "token";
++    private static final String KEY_STATES = "states"; // video id -> {state, changed_at}
++    private static final String KEY_POSITIONS = "positions"; // video id -> {position_ms, watched_at, duration_s}
++    private static final String KEY_LOCAL_AT = "local_at"; // video id -> last time watched on this TV
++    private static final String KEY_PENDING_STATES = "pending_states"; // video id -> body to PUT
++    private static final String KEY_PENDING_VIEWS = "pending_views"; // view id -> body to POST
++    private static final String KEY_SUBSCRIPTIONS = "subscriptions"; // ids of the last sync
++    private static PersonalServer sInstance;
++
++    public interface OnResult {
++        /** @param error null on success. Called from a background thread. */
++        void onResult(String error);
++    }
++
++    private final SharedPreferences mPrefs;
++    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
++    private final Object mLock = new Object();
++    private final JSONObject mStates;
++    private JSONObject mPositions;
++    private final JSONObject mLocalAt;
++    private final JSONObject mPendingStates;
++    private final JSONObject mPendingViews;
++    private long mLastSyncMs;
++    private volatile int mGeneration; // changes with the address or the token
++    private int mRunGeneration; // of the sync being run
++
++    private PersonalServer(Context context) {
++        mPrefs = context.getSharedPreferences("personal_server", Context.MODE_PRIVATE);
++        mStates = load(KEY_STATES);
++        mPositions = load(KEY_POSITIONS);
++        mLocalAt = load(KEY_LOCAL_AT);
++        mPendingStates = load(KEY_PENDING_STATES);
++        mPendingViews = load(KEY_PENDING_VIEWS);
++    }
++
++    public static synchronized PersonalServer instance(Context context) {
++        if (sInstance == null && context != null) {
++            sInstance = new PersonalServer(context.getApplicationContext());
++        }
++
++        return sInstance;
++    }
++
++    public String getUrl() {
++        return mPrefs.getString(KEY_URL, "");
++    }
++
++    public String getToken() {
++        return mPrefs.getString(KEY_TOKEN, "");
++    }
++
++    /** Only https: the token goes with every request. */
++    public boolean setUrl(String url) {
++        String clean = url.trim().replaceAll("/+$", "");
++
++        // plain http only towards the device itself, for tests through `adb reverse`
++        if (!clean.startsWith("https://") && !clean.matches("http://127\\.0\\.0\\.1:\\d+")) {
++            return false;
++        }
++
++        if (!clean.equals(getUrl())) {
++            forget(); // what another server said doesn't apply
++            mPrefs.edit().putString(KEY_URL, clean).apply();
++        }
++
++        return true;
++    }
++
++    public void setToken(String token) {
++        if (!token.trim().equals(getToken())) {
++            forget(); // maybe another member
++            mPrefs.edit().putString(KEY_TOKEN, token.trim()).apply();
++        }
++    }
++
++    public boolean isConfigured() {
++        return !getUrl().isEmpty() && !getToken().isEmpty();
++    }
++
++    private void forget() {
++        synchronized (mLock) {
++            mGeneration++;
++            for (JSONObject map : new JSONObject[] {mStates, mPositions, mLocalAt, mPendingStates, mPendingViews}) {
++                for (String key : keys(map)) {
++                    map.remove(key);
++                }
++            }
++            mPrefs.edit().remove(KEY_STATES).remove(KEY_POSITIONS).remove(KEY_LOCAL_AT)
++                    .remove(KEY_PENDING_STATES).remove(KEY_PENDING_VIEWS).remove(KEY_SUBSCRIPTIONS).apply();
++            mLastSyncMs = 0;
++        }
++    }
++
++    // Lookups, used while building the lists
++
++    public String getState(String videoId) {
++        synchronized (mLock) {
++            JSONObject state = mStates.optJSONObject(videoId);
++            return state != null ? state.optString("state") : null;
++        }
++    }
++
++    /**
++     * Called for every video added to a list.
++     *
++     * @return false to leave the video out
++     */
++    public boolean apply(Video video, int groupType) {
++        if (video == null || video.videoId == null || !isConfigured()) {
++            return true;
++        }
++
++        String state = getState(video.videoId);
++
++        if ("hidden".equals(state)) {
++            return groupType != MediaGroup.TYPE_HOME && groupType != MediaGroup.TYPE_SUBSCRIPTIONS
++                    && groupType != MediaGroup.TYPE_SUGGESTIONS;
++        }
++
++        if ("seen".equals(state)) {
++            video.percentWatched = 100;
++            return true;
++        }
++
++        synchronized (mLock) {
++            JSONObject position = mPositions.optJSONObject(video.videoId);
++
++            if (position != null && position.optLong("watched_at") > mLocalAt.optLong(video.videoId)
++                    && position.optLong("duration_s") > 0) {
++                video.percentWatched = Math.min(100, position.optLong("position_ms") / (position.optLong("duration_s") * 10f));
++            }
++        }
++
++        return true;
++    }
++
++    /** See {@link SyncMerge#startPositionMs} */
++    Long startPositionMs(String videoId) {
++        synchronized (mLock) {
++            JSONObject state = mStates.optJSONObject(videoId);
++            JSONObject position = mPositions.optJSONObject(videoId);
++            long seenAt = state != null && "seen".equals(state.optString("state")) ? state.optLong("changed_at") : 0;
++
++            return SyncMerge.startPositionMs(seenAt,
++                    position != null ? position.optLong("position_ms") : 0,
++                    position != null ? position.optLong("watched_at") : 0,
++                    mLocalAt.optLong(videoId));
++        }
++    }
++
++    // Changes made on the TV
++
++    /** @param state "seen", "hidden" or "none" */
++    public void mark(Video video, String state) {
++        if (video == null || video.videoId == null || !isConfigured()) {
++            return;
++        }
++
++        synchronized (mLock) {
++            try {
++                long now = System.currentTimeMillis();
++                JSONObject body = describe(video, video.getDurationMs()).put("state", state).put("changed_at", now);
++                mPendingStates.put(video.videoId, body);
++                mStates.put(video.videoId, body);
++                save(KEY_PENDING_STATES, mPendingStates);
++                save(KEY_STATES, mStates);
++            } catch (JSONException e) {
++                Log.e(TAG, e.getMessage());
++            }
++        }
++
++        sync(true, null);
++    }
++
++    /** A viewing session, sent again as it grows. */
++    void saveView(String viewId, Video video, long startedAt, long watchedMs, long maxPositionMs, long durationMs) {
++        synchronized (mLock) {
++            try {
++                mPendingViews.put(viewId, describe(video, durationMs)
++                        .put("id", viewId)
++                        .put("video_id", video.videoId)
++                        .put("started_at", startedAt)
++                        .put("watched_ms", watchedMs)
++                        .put("max_position_ms", maxPositionMs));
++                mLocalAt.remove(video.videoId); // back to the end, for trim()
++                mLocalAt.put(video.videoId, System.currentTimeMillis());
++                trim(mLocalAt, 3_000);
++                save(KEY_PENDING_VIEWS, mPendingViews);
++                save(KEY_LOCAL_AT, mLocalAt);
++            } catch (JSONException e) {
++                Log.e(TAG, e.getMessage());
++            }
++        }
++    }
++
++    // Sync
++
++    public void sync() {
++        sync(false, null);
++    }
++
++    public void sync(boolean force, OnResult onResult) {
++        if (!isConfigured()) {
++            return;
++        }
++
++        long now = System.currentTimeMillis();
++
++        if (!force && now - mLastSyncMs < SYNC_INTERVAL_MS) {
++            return;
++        }
++
++        mLastSyncMs = now;
++
++        mExecutor.execute(() -> {
++            String error = null;
++            mRunGeneration = mGeneration;
++
++            try {
++                sendStates();
++                sendViews();
++                receive();
++                syncSubscriptions();
++            } catch (IOException | JSONException | RuntimeException e) {
++                Log.e(TAG, "Sync failed: %s", e.toString());
++                error = e.getMessage() != null ? e.getMessage() : e.toString();
++            }
++
++            if (onResult != null) {
++                onResult.onResult(error);
++            }
++        });
++    }
++
++    private void sendStates() throws IOException, JSONException {
++        for (String videoId : keys(mPendingStates)) {
++            JSONObject body;
++
++            synchronized (mLock) {
++                body = mPendingStates.optJSONObject(videoId);
++            }
++
++            if (body == null) {
++                continue;
++            }
++
++            try {
++                request("PUT", "/api/videos/" + videoId + "/state", body.toString());
++            } catch (Rejected e) {
++                Log.e(TAG, "State refused for %s", videoId); // would be refused forever
++            }
++
++            synchronized (mLock) {
++                if (mPendingStates.opt(videoId) == body) { // not changed meanwhile
++                    mPendingStates.remove(videoId);
++                    save(KEY_PENDING_STATES, mPendingStates);
++                }
++            }
++        }
++    }
++
++    private void sendViews() throws IOException, JSONException {
++        List<String> ids = keys(mPendingViews);
++
++        // the server takes 500 views at most
++        for (int from = 0; from < ids.size(); from += 500) {
++            JSONArray views = new JSONArray();
++            List<Object> sent = new ArrayList<>();
++            List<String> batch = ids.subList(from, Math.min(from + 500, ids.size()));
++
++            synchronized (mLock) {
++                for (String id : batch) {
++                    JSONObject view = mPendingViews.optJSONObject(id);
++                    sent.add(view);
++                    if (view != null) {
++                        views.put(view);
++                    }
++                }
++            }
++
++            try {
++                request("POST", "/api/views", views.toString());
++            } catch (Rejected e) {
++                sendOneByOne(views); // one bad view must not take the others with it
++            }
++
++            synchronized (mLock) {
++                for (int i = 0; i < batch.size(); i++) {
++                    if (mPendingViews.opt(batch.get(i)) == sent.get(i)) { // a session still growing stays
++                        mPendingViews.remove(batch.get(i));
++                    }
++                }
++                save(KEY_PENDING_VIEWS, mPendingViews);
++            }
++        }
++    }
++
++    private void sendOneByOne(JSONArray views) throws IOException, JSONException {
++        for (int i = 0; i < views.length(); i++) {
++            try {
++                request("POST", "/api/views", new JSONArray().put(views.getJSONObject(i)).toString());
++            } catch (Rejected e) {
++                Log.e(TAG, "View refused for %s", views.getJSONObject(i).optString("video_id"));
++            }
++        }
++    }
++
++    private void receive() throws IOException, JSONException {
++        JSONArray states = new JSONArray(request("GET", "/api/states", null));
++        JSONArray positions = new JSONArray(request("GET", "/api/positions", null));
++
++        synchronized (mLock) {
++            for (String key : keys(mStates)) {
++                mStates.remove(key);
++            }
++
++            for (int i = 0; i < states.length(); i++) {
++                JSONObject state = states.getJSONObject(i);
++                mStates.put(state.getString("video_id"), state);
++            }
++
++            for (String key : keys(mPendingStates)) { // chosen while the answer was on its way
++                mStates.put(key, mPendingStates.getJSONObject(key));
++            }
++
++            JSONObject found = new JSONObject();
++
++            for (int i = 0; i < positions.length(); i++) {
++                JSONObject position = positions.getJSONObject(i);
++                found.put(position.getString("video_id"), position);
++            }
++
++            mPositions = found;
++            save(KEY_STATES, mStates);
++            save(KEY_POSITIONS, mPositions);
++        }
++    }
++
++    private void syncSubscriptions() throws IOException, JSONException {
++        // With a Google account, the list is Google's: never written from here
++        if (YouTubeServiceManager.instance().getSignInService().isSigned()) {
++            return;
++        }
++
++        ItemGroup group = ChannelGroupServiceImpl.INSTANCE.getSubscribedChannelGroup();
++        Set<String> local = new HashSet<>();
++        Set<String> synced = mPrefs.contains(KEY_SUBSCRIPTIONS) ?
++                mPrefs.getStringSet(KEY_SUBSCRIPTIONS, new HashSet<>()) : null;
++
++        for (ItemGroup.Item item : new ArrayList<>(group.getItems())) {
++            String id = item.getChannelId();
++
++            if (id != null && id.matches("UC[A-Za-z0-9_-]{22}")) {
++                local.add(id);
++            }
++        }
++
++        JSONArray changes = new JSONArray();
++        // 0 on the first sync: any dated choice made elsewhere wins
++        // shortcut: dated when synced, not when tapped; record the tap if the TV is often offline
++        long changedAt = synced == null ? 0 : System.currentTimeMillis();
++
++        for (Map.Entry<String, Boolean> change : SyncMerge.subscriptionChanges(local, synced).entrySet()) {
++            JSONObject body = new JSONObject()
++                    .put("channel_id", change.getKey())
++                    .put("subscribed", change.getValue().booleanValue())
++                    .put("changed_at", changedAt);
++
++            for (ItemGroup.Item item : new ArrayList<>(group.getItems())) {
++                if (change.getKey().equals(item.getChannelId())) {
++                    body.put("name", cut(item.getTitle(), 500)).put("avatar", cut(item.getIconUrl(), 2000));
++                }
++            }
++
++            changes.put(body);
++        }
++
++        JSONArray all = new JSONArray(request("POST", "/api/subscriptions", changes.toString()));
++
++        for (int i = 0; i < all.length(); i++) {
++            JSONObject channel = all.getJSONObject(i);
++            String id = channel.getString("channel_id");
++            boolean subscribed = channel.getBoolean("subscribed");
++
++            if (subscribed != local.contains(id)) {
++                ChannelGroupServiceImpl.subscribe(subscribed, id,
++                        channel.isNull("name") ? null : channel.optString("name"),
++                        channel.isNull("avatar") ? null : channel.optString("avatar"));
++
++                if (subscribed) {
++                    local.add(id);
++                } else {
++                    local.remove(id);
++                }
++            }
++        }
++
++        ChannelGroupServiceImpl.INSTANCE.persistData();
++        mPrefs.edit().putStringSet(KEY_SUBSCRIPTIONS, local).apply();
++    }
++
++    // HTTP
++
++    /** The server will never accept this body (422). */
++    private static class Rejected extends IOException {
++        Rejected() {
++            super("HTTP 422");
++        }
++    }
++
++    /** A sync started for another server or member must neither send nor keep anything more. */
++    private void checkGeneration() throws IOException {
++        if (mRunGeneration != mGeneration) {
++            throw new IOException("settings changed");
++        }
++    }
++
++    private String request(String method, String path, String body) throws IOException {
++        HttpURLConnection connection = (HttpURLConnection) new URL(getUrl() + path).openConnection();
++
++        try {
++            checkGeneration();
++            connection.setConnectTimeout(10_000);
++            connection.setReadTimeout(30_000);
++            connection.setInstanceFollowRedirects(false); // the token stays on this server
++            connection.setRequestMethod(method);
++            connection.setRequestProperty("Authorization", "Bearer " + getToken());
++
++            if (body != null) {
++                connection.setDoOutput(true);
++                connection.setRequestProperty("Content-Type", "application/json");
++
++                try (OutputStream out = connection.getOutputStream()) {
++                    out.write(body.getBytes(UTF_8));
++                }
++            }
++
++            int code = connection.getResponseCode();
++
++            if (code == 422) {
++                throw new Rejected();
++            }
++
++            if (code < 200 || code >= 300) {
++                throw new IOException("HTTP " + code);
++            }
++
++            ByteArrayOutputStream result = new ByteArrayOutputStream();
++
++            try (InputStream in = connection.getInputStream()) {
++                byte[] buffer = new byte[8192];
++
++                for (int read = in.read(buffer); read != -1; read = in.read(buffer)) {
++                    result.write(buffer, 0, read);
++                }
++            }
++
++            checkGeneration();
++            return new String(result.toByteArray(), UTF_8);
++        } finally {
++            connection.disconnect();
++        }
++    }
++
++    // Helpers
++
++    private static JSONObject describe(Video video, long durationMs) throws JSONException {
++        JSONObject result = new JSONObject()
++                .put("title", cut(video.getTitleFull(), 500)) // a video opened from a link only has a metadata title
++                .put("channel", cut(video.getAuthor(), 500));
++
++        if (durationMs > 0) {
++            result.put("duration_s", durationMs / 1_000);
++        }
++
++        return result;
++    }
++
++    private static String cut(CharSequence text, int max) {
++        if (text == null) {
++            return null;
++        }
++
++        return text.length() > max ? text.subSequence(0, max).toString() : text.toString();
++    }
++
++    private static List<String> keys(JSONObject map) {
++        List<String> result = new ArrayList<>();
++
++        synchronized (map) {
++            for (Iterator<String> i = map.keys(); i.hasNext(); ) {
++                result.add(i.next());
++            }
++        }
++
++        return result;
++    }
++
++    private static void trim(JSONObject map, int max) {
++        if (map.length() > max) {
++            for (String key : keys(map).subList(0, map.length() - max)) {
++                map.remove(key);
++            }
++        }
++    }
++
++    private JSONObject load(String key) {
++        try {
++            return new JSONObject(mPrefs.getString(key, "{}"));
++        } catch (JSONException e) {
++            return new JSONObject();
++        }
++    }
++
++    private void save(String key, JSONObject value) {
++        mPrefs.edit().putString(key, value.toString()).apply();
++    }
++}
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerController.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerController.java
+new file mode 100644
+index 000000000..5d9507997
+--- /dev/null
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerController.java
+@@ -0,0 +1,143 @@
++package com.liskovsoft.smartyoutubetv2.common.personalserver;
++
++import android.os.SystemClock;
++
++import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
++import com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;
++import com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService.State;
++import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
++
++import java.util.UUID;
++
++/**
++ * Sends what is watched and takes up videos where another device left them.<br/>
++ * Must be registered before VideoStateController, which then restores the position saved here.
++ */
++public class PersonalServerController extends BasePlayerController {
++    private Video mSession;
++    private String mViewId;
++    private long mStartedAt;
++    private long mWatchedMs;
++    private long mMaxPositionMs;
++    private long mDurationMs;
++    private long mPlayingSince; // 0 when paused
++
++    @Override
++    public void onInit() {
++        server().sync();
++    }
++
++    @Override
++    public void onNewVideo(Video item) {
++        if (mSession != null && item != null && !mSession.videoId.equals(item.videoId)) {
++            end();
++        }
++
++        server().sync();
++    }
++
++    @Override
++    public void onVideoLoaded(Video item) {
++        if (item == null || item.videoId == null || getPlayer() == null || !server().isConfigured()) {
++            return;
++        }
++
++        if (item.isLive || (isEmbedPlayer() && isEmbedMuted())) { // muted previews are not watching
++            end();
++            return;
++        }
++
++        // A reload (quality change etc) keeps the session and the current position
++        if (mSession != null && item.videoId.equals(mSession.videoId)) {
++            return;
++        }
++
++        end();
++
++        long durationMs = getPlayer().getDurationMs();
++        Long position = server().startPositionMs(item.videoId);
++
++        if (position != null && position > 0 && position < durationMs) {
++            getStateService().save(new State(item, position, durationMs));
++        } else if (position != null && position == 0) {
++            getStateService().removeByVideoId(item.videoId);
++            item.percentWatched = 100;
++        }
++
++        mSession = item;
++        mViewId = UUID.randomUUID().toString();
++        mStartedAt = System.currentTimeMillis();
++        mWatchedMs = 0;
++        mMaxPositionMs = 0;
++        mDurationMs = durationMs;
++
++        if (getPlayer().isPlaying()) {
++            onPlay();
++        }
++    }
++
++    @Override
++    public void onPlay() {
++        if (mPlayingSince == 0) {
++            mPlayingSince = SystemClock.elapsedRealtime();
++        }
++    }
++
++    @Override
++    public void onPause() {
++        record(false);
++    }
++
++    @Override
++    public void onPlayEnd() {
++        record(false);
++        server().sync(true, null);
++    }
++
++    @Override
++    public void onTickle() {
++        record(mPlayingSince != 0);
++        server().sync(); // at most once a minute
++    }
++
++    @Override
++    public void onEngineReleased() {
++        end(); // reopening the video has to ask the server again
++        server().sync(true, null);
++    }
++
++    private void end() {
++        record(false);
++        mSession = null;
++    }
++
++    private void record(boolean stillPlaying) {
++        long now = SystemClock.elapsedRealtime();
++
++        if (mPlayingSince != 0) {
++            mWatchedMs += now - mPlayingSince;
++        }
++
++        mPlayingSince = stillPlaying ? now : 0;
++
++        if (mSession == null || getContext() == null
++                || GeneralData.instance(getContext()).getHistoryState() == GeneralData.HISTORY_DISABLED) {
++            return;
++        }
++
++        // The player may already hold the next video
++        if (getPlayer() != null && getVideo() != null && mSession.videoId.equals(getVideo().videoId) && getPlayer().containsMedia()) {
++            mSession = getVideo(); // the title may only be known after the video was loaded
++            mMaxPositionMs = Math.max(mMaxPositionMs, getPlayer().getPositionMs());
++            mDurationMs = Math.max(mDurationMs, getPlayer().getDurationMs());
++        }
++
++        if (mWatchedMs >= 1_000) {
++            server().saveView(mViewId, mSession, mStartedAt, mWatchedMs, mMaxPositionMs, mDurationMs);
++        }
++    }
++
++    private PersonalServer server() {
++        return PersonalServer.instance(getContext());
++    }
++}
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java
+new file mode 100644
+index 000000000..be41effee
+--- /dev/null
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java
+@@ -0,0 +1,61 @@
++package com.liskovsoft.smartyoutubetv2.common.personalserver;
++
++import android.content.Context;
++
++import com.liskovsoft.sharedutils.helpers.MessageHelpers;
++import com.liskovsoft.smartyoutubetv2.common.R;
++import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.UiOptionItem;
++import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
++import com.liskovsoft.smartyoutubetv2.common.app.presenters.base.BasePresenter;
++import com.liskovsoft.smartyoutubetv2.common.utils.SimpleEditDialog;
++import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
++
++/** Settings: address and token of the personal server. */
++public class PersonalServerSettingsPresenter extends BasePresenter<Void> {
++    private PersonalServerSettingsPresenter(Context context) {
++        super(context);
++    }
++
++    public static PersonalServerSettingsPresenter instance(Context context) {
++        return new PersonalServerSettingsPresenter(context);
++    }
++
++    public void show() {
++        PersonalServer server = PersonalServer.instance(getContext());
++        AppDialogPresenter dialog = AppDialogPresenter.instance(getContext());
++        String url = getContext().getString(R.string.personal_server_url);
++        String token = getContext().getString(R.string.personal_server_token);
++
++        dialog.appendSingleButton(UiOptionItem.from(url + (server.getUrl().isEmpty() ? "" : ": " + server.getUrl()),
++                option -> SimpleEditDialog.show(getContext(), url,
++                        server.getUrl().isEmpty() ? "https://" : server.getUrl(), value -> {
++                            boolean valid = server.setUrl(value);
++
++                            if (!valid) {
++                                MessageHelpers.showMessage(getContext(), R.string.personal_server_https);
++                            }
++
++                            return valid;
++                        })));
++
++        dialog.appendSingleButton(UiOptionItem.from(token + (server.getToken().isEmpty() ? "" : ": ✓"),
++                option -> SimpleEditDialog.showPassword(getContext(), token, "", value -> {
++                    server.setToken(value);
++                    return true;
++                })));
++
++        dialog.appendSingleButton(UiOptionItem.from(getContext().getString(R.string.personal_server_sync), option -> {
++            if (!server.isConfigured()) {
++                MessageHelpers.showMessage(getContext(), R.string.personal_server_missing);
++                return;
++            }
++
++            Context context = getContext().getApplicationContext();
++            server.sync(true, error -> Utils.post(() -> MessageHelpers.showMessage(context,
++                    error == null ? context.getString(R.string.personal_server_done)
++                            : context.getString(R.string.personal_server_failed, error))));
++        }));
++
++        dialog.showDialog(getContext().getString(R.string.personal_server));
++    }
++}
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMerge.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMerge.java
+new file mode 100644
+index 000000000..5db931679
+--- /dev/null
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMerge.java
+@@ -0,0 +1,53 @@
++package com.liskovsoft.smartyoutubetv2.common.personalserver;
++
++import java.util.HashMap;
++import java.util.Map;
++import java.util.Set;
++
++/** Who wins between the TV and the personal server. No Android here, to be unit tested. */
++final class SyncMerge {
++    private SyncMerge() {
++    }
++
++    /**
++     * Where to open a video, or null to leave SmartTube's own position.<br/>
++     * The server wins only when what it knows is newer than what was last watched on the TV.
++     *
++     * @param seenAt date of the "seen" state, 0 when the video isn't seen
++     * @param watchedAt date of the server position, 0 when there is none
++     * @param localAt last time the video was watched on this TV, 0 when never
++     */
++    static Long startPositionMs(long seenAt, long positionMs, long watchedAt, long localAt) {
++        if (seenAt > localAt && seenAt >= watchedAt) {
++            return 0L; // finished elsewhere: start over
++        }
++
++        return watchedAt > localAt ? Long.valueOf(positionMs) : null;
++    }
++
++    /**
++     * Subscriptions changed on the TV since the last sync: channel id to "subscribed".
++     *
++     * @param synced the list of the last sync, null before the first one
++     */
++    static Map<String, Boolean> subscriptionChanges(Set<String> local, Set<String> synced) {
++        Map<String, Boolean> changes = new HashMap<>();
++
++        for (String id : local) {
++            if (synced == null || !synced.contains(id)) {
++                changes.put(id, true);
++            }
++        }
++
++        // An empty list is a wiped one, never a mass unsubscription. Leaving the last channel still counts.
++        if (synced != null && (!local.isEmpty() || synced.size() == 1)) {
++            for (String id : synced) {
++                if (!local.contains(id)) {
++                    changes.put(id, false);
++                }
++            }
++        }
++
++        return changes;
++    }
++}
+diff --git a/common/src/main/res/values-fr/personal_server.xml b/common/src/main/res/values-fr/personal_server.xml
+new file mode 100644
+index 000000000..f666d9e30
+--- /dev/null
++++ b/common/src/main/res/values-fr/personal_server.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="personal_server">Serveur personnel</string>
++    <string name="personal_server_url">Adresse</string>
++    <string name="personal_server_token">Jeton de l\'app</string>
++    <string name="personal_server_https">L\'adresse doit commencer par https://</string>
++    <string name="personal_server_sync">Synchroniser maintenant</string>
++    <string name="personal_server_missing">Saisir d\'abord l\'adresse et le jeton</string>
++    <string name="personal_server_done">Synchronisé</string>
++    <string name="personal_server_failed">Échec de la synchronisation : %1$s</string>
++    <string name="personal_server_seen">Marquer vue</string>
++    <string name="personal_server_hide">Masquer</string>
++    <string name="personal_server_clear">Annuler vue ou masquée</string>
++</resources>
+diff --git a/common/src/main/res/values/personal_server.xml b/common/src/main/res/values/personal_server.xml
+new file mode 100644
+index 000000000..37a89c114
+--- /dev/null
++++ b/common/src/main/res/values/personal_server.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="personal_server">Personal server</string>
++    <string name="personal_server_url">Address</string>
++    <string name="personal_server_token">App token</string>
++    <string name="personal_server_https">The address must start with https://</string>
++    <string name="personal_server_sync">Sync now</string>
++    <string name="personal_server_missing">Enter the address and the token first</string>
++    <string name="personal_server_done">Synced</string>
++    <string name="personal_server_failed">Sync failed: %1$s</string>
++    <string name="personal_server_seen">Mark as watched</string>
++    <string name="personal_server_hide">Hide</string>
++    <string name="personal_server_clear">Cancel watched or hidden</string>
++</resources>
+diff --git a/common/src/test/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMergeTest.java b/common/src/test/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMergeTest.java
+new file mode 100644
+index 000000000..0d4b59e8c
+--- /dev/null
++++ b/common/src/test/java/com/liskovsoft/smartyoutubetv2/common/personalserver/SyncMergeTest.java
+@@ -0,0 +1,52 @@
++package com.liskovsoft.smartyoutubetv2.common.personalserver;
++
++import org.junit.Test;
++
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.Set;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++public class SyncMergeTest {
++    private static Set<String> set(String... ids) {
++        return new HashSet<>(Arrays.asList(ids));
++    }
++
++    @Test
++    public void newerServerPositionWins() {
++        assertEquals(Long.valueOf(5_000), SyncMerge.startPositionMs(0, 5_000, 20, 10));
++        assertNull(SyncMerge.startPositionMs(0, 5_000, 10, 20));
++        assertNull(SyncMerge.startPositionMs(0, 0, 0, 0));
++    }
++
++    @Test
++    public void videoSeenElsewhereStartsOver() {
++        assertEquals(Long.valueOf(0), SyncMerge.startPositionMs(30, 5_000, 20, 10));
++        assertNull(SyncMerge.startPositionMs(5, 0, 0, 10));
++    }
++
++    @Test
++    public void firstSyncSendsEverySubscriptionAndRemovesNone() {
++        assertEquals(Collections.singletonMap("a", true), SyncMerge.subscriptionChanges(set("a"), null));
++    }
++
++    @Test
++    public void laterSyncSendsAdditionsAndRemovals() {
++        assertEquals(Boolean.TRUE, SyncMerge.subscriptionChanges(set("a", "c"), set("a", "b")).get("c"));
++        assertEquals(Boolean.FALSE, SyncMerge.subscriptionChanges(set("a", "c"), set("a", "b")).get("b"));
++    }
++
++    @Test
++    public void lastChannelCanBeLeft() {
++        assertEquals(Collections.singletonMap("a", false), SyncMerge.subscriptionChanges(set(), set("a")));
++    }
++
++    @Test
++    public void emptyListNeverUnsubscribes() {
++        assertTrue(SyncMerge.subscriptionChanges(set(), set("a", "b")).isEmpty());
++    }
++}
+-- 
+2.47.3
+

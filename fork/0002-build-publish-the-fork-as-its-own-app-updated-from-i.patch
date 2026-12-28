@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Delorge <contact@thomasdelorge.fr>
+Date: Mon, 28 Dec 2026 21:35:10 +0100
+Subject: [PATCH] build: publish the fork as its own app, updated from its
+ releases
+
+org.smarttube.custom, update manifest from thomasdelorge/SmartTube, and
+no upstream Crashlytics.
+
+Signed-off-by: Thomas Delorge <contact@thomasdelorge.fr>
+---
+ .../smartyoutubetv2/common/utils/Utils.java   |   1 +
+ .../src/ststable/res/values/update_urls.xml   |   2 +-
+ .../src/ststable/res/values/strings.xml       |   2 +-
+ .../src/ststable/res/xml/searchable.xml       |   4 +-
+ smarttubetv/build.gradle                      |   2 +-
+ smarttubetv/google-services.json              | 101 ------------------
+ 6 files changed, 6 insertions(+), 106 deletions(-)
+ delete mode 100644 smarttubetv/google-services.json
+
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/utils/Utils.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/utils/Utils.java
+index 4bfbe6fb6..20f50b018 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/utils/Utils.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/utils/Utils.java
+@@ -114,6 +114,7 @@ public class Utils {
+             "com.teamsmart.videomanager.tv",
+             "org.smarttube.beta",
+             "org.smarttube.stable",
++            "org.smarttube.custom",
+             "app.smarttube.fdroid",
+     };
+     public static final String[] BACKUP_PREFS = {
+diff --git a/common/src/ststable/res/values/update_urls.xml b/common/src/ststable/res/values/update_urls.xml
+index 80bf351f3..387885fd0 100644
+--- a/common/src/ststable/res/values/update_urls.xml
++++ b/common/src/ststable/res/values/update_urls.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string-array name="update_urls">
+-        <item>https://github.com/yuliskov/SmartTubeNext/releases/download/latest/smarttube_stable2.json</item>
++        <item>https://github.com/thomasdelorge/SmartTube/releases/latest/download/update.json</item>
+     </string-array>
+ </resources>
+\ No newline at end of file
+diff --git a/leanbackassistant/src/ststable/res/values/strings.xml b/leanbackassistant/src/ststable/res/values/strings.xml
+index 9b0e26b94..54d4a147e 100644
+--- a/leanbackassistant/src/ststable/res/values/strings.xml
++++ b/leanbackassistant/src/ststable/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+     <string name="search_label">SmartTube</string>
+     <string name="settings_description">SmartTube Videos</string>
+-    <string translatable="false" name="search_authority">org.smarttube.stable</string>
++    <string translatable="false" name="search_authority">org.smarttube.custom</string>
+ </resources>
+diff --git a/leanbackassistant/src/ststable/res/xml/searchable.xml b/leanbackassistant/src/ststable/res/xml/searchable.xml
+index 825564283..3fc5354b6 100644
+--- a/leanbackassistant/src/ststable/res/xml/searchable.xml
++++ b/leanbackassistant/src/ststable/res/xml/searchable.xml
+@@ -18,9 +18,9 @@
+     android:label="@string/search_label"
+     android:icon="@drawable/lb_ic_in_app_search"
+     android:searchSettingsDescription="@string/settings_description"
+-    android:searchSuggestAuthority="org.smarttube.stable"
++    android:searchSuggestAuthority="org.smarttube.custom"
+     android:searchSuggestIntentAction="android.intent.action.VIEW"
+-    android:searchSuggestIntentData="content://org.smarttube.stable/video"
++    android:searchSuggestIntentData="content://org.smarttube.custom/video"
+     android:queryAfterZeroResults="true"
+     android:searchSuggestPath="search"
+     android:searchSuggestThreshold="0" />
+\ No newline at end of file
+diff --git a/smarttubetv/build.gradle b/smarttubetv/build.gradle
+index c3b5eaf9c..d092b4f76 100644
+--- a/smarttubetv/build.gradle
++++ b/smarttubetv/build.gradle
+@@ -164,7 +164,7 @@ android {
+             targetSdkVersion project.properties.compileSdkVersion
+         }
+         ststable {
+-            applicationId "org.smarttube.stable"
++            applicationId "org.smarttube.custom" // installs next to the official app
+             targetSdkVersion project.properties.compileSdkVersion
+         }
+         stfdroid {
+diff --git a/smarttubetv/google-services.json b/smarttubetv/google-services.json
+deleted file mode 100644
+index bb9ee6420..000000000
+--- a/smarttubetv/google-services.json
++++ /dev/null
+@@ -1,101 +0,0 @@
+-{
+-  "project_info": {
+-    "project_number": "431299132531",
+-    "firebase_url": "https://smarttube-tv.firebaseio.com",
+-    "project_id": "smarttube-tv",
+-    "storage_bucket": "smarttube-tv.firebasestorage.app"
+-  },
+-  "client": [
+-    {
+-      "client_info": {
+-        "mobilesdk_app_id": "1:431299132531:android:142c1f934017b678cd7e06",
+-        "android_client_info": {
+-          "package_name": "app.smarttube.stable"
+-        }
+-      },
+-      "oauth_client": [
+-        {
+-          "client_id": "431299132531-hfd0kvpr6nkeuvkbr37kf1sbau626mr1.apps.googleusercontent.com",
+-          "client_type": 3
+-        }
+-      ],
+-      "api_key": [
+-        {
+-          "current_key": "AIzaSyCNXymxUj6ZzmY7WtuhPsWreRHmvMGCVSM"
+-        },
+-        {
+-          "current_key": "AIzaSyDGtSwgX8rNR8wpQXRRCTDUs4kehsRvfEg"
+-        }
+-      ],
+-      "services": {
+-        "appinvite_service": {
+-          "other_platform_oauth_client": [
+-            {
+-              "client_id": "431299132531-hfd0kvpr6nkeuvkbr37kf1sbau626mr1.apps.googleusercontent.com",
+-              "client_type": 3
+-            }
+-          ]
+-        }
+-      }
+-    },
+-    {
+-      "client_info": {
+-        "mobilesdk_app_id": "1:431299132531:android:0c0bc4ac02047b30cd7e06",
+-        "android_client_info": {
+-          "package_name": "org.smarttube.beta"
+-        }
+-      },
+-      "oauth_client": [
+-        {
+-          "client_id": "431299132531-hfd0kvpr6nkeuvkbr37kf1sbau626mr1.apps.googleusercontent.com",
+-          "client_type": 3
+-        }
+-      ],
+-      "api_key": [
+-        {
+-          "current_key": "AIzaSyDGtSwgX8rNR8wpQXRRCTDUs4kehsRvfEg"
+-        }
+-      ],
+-      "services": {
+-        "appinvite_service": {
+-          "other_platform_oauth_client": [
+-            {
+-              "client_id": "431299132531-hfd0kvpr6nkeuvkbr37kf1sbau626mr1.apps.googleusercontent.com",
+-              "client_type": 3
+-            }
+-          ]
+-        }
+-      }
+-    },
+-    {
+-      "client_info": {
+-        "mobilesdk_app_id": "1:431299132531:android:41bf2e0686efe091cd7e06",
+-        "android_client_info": {
+-          "package_name": "org.smarttube.stable"
+-        }
+-      },
+-      "oauth_client": [
+-        {
+-          "client_id": "431299132531-hfd0kvpr6nkeuvkbr37kf1sbau626mr1.apps.googleusercontent.com",
+-          "client_type": 3
+-        }
+-      ],
+-      "api_key": [
+-        {
+-          "current_key": "AIzaSyDGtSwgX8rNR8wpQXRRCTDUs4kehsRvfEg"
+-        }
+-      ],
+-      "services": {
+-        "appinvite_service": {
+-          "other_platform_oauth_client": [
+-            {
+-              "client_id": "431299132531-hfd0kvpr6nkeuvkbr37kf1sbau626mr1.apps.googleusercontent.com",
+-              "client_type": 3
+-            }
+-          ]
+-        }
+-      }
+-    }
+-  ],
+-  "configuration_version": "1"
+-}
+\ No newline at end of file
+-- 
+2.47.3
+
