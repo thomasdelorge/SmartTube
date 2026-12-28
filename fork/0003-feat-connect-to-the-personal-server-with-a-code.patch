@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Delorge <contact@thomasdelorge.fr>
+Date: Mon, 28 Dec 2026 22:26:25 +0100
+Subject: [PATCH] feat: connect to the personal server with a code
+
+The TV shows a code, confirmed on the site, and gets a token of its own.
+See home/TODO.md#226.
+
+Signed-off-by: Thomas Delorge <contact@thomasdelorge.fr>
+---
+ .../personalserver/PersonalServerPairing.java | 124 ++++++++++++++++++
+ .../PersonalServerSettingsPresenter.java      |  51 +++++++
+ .../main/res/values-fr/personal_server.xml    |   6 +
+ .../src/main/res/values/personal_server.xml   |   6 +
+ 4 files changed, 187 insertions(+)
+ create mode 100644 common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerPairing.java
+
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerPairing.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerPairing.java
+new file mode 100644
+index 000000000..cf3b44da7
+--- /dev/null
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerPairing.java
+@@ -0,0 +1,124 @@
++package com.liskovsoft.smartyoutubetv2.common.personalserver;
++
++import android.os.Build;
++import android.os.SystemClock;
++
++import com.liskovsoft.sharedutils.mylogger.Log;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.net.URLEncoder;
++import java.util.Scanner;
++
++/**
++ * Gets a token without typing it: the TV shows a code, a member confirms it on the site.<br/>
++ * Only one at a time: a new one replaces the previous one.
++ */
++final class PersonalServerPairing {
++    private static final String TAG = PersonalServerPairing.class.getSimpleName();
++    private static volatile Thread sCurrent;
++
++    /** Called from a background thread. */
++    interface Listener {
++        void onCode(String code);
++        void onConnected();
++        /** @param expired false: the server couldn't be asked */
++        void onFailed(boolean expired);
++    }
++
++    private PersonalServerPairing() {
++    }
++
++    static synchronized void start(PersonalServer server, Listener listener) {
++        if (sCurrent != null) {
++            sCurrent.interrupt();
++        }
++
++        sCurrent = new Thread(() -> run(server, listener));
++        sCurrent.start();
++    }
++
++    private static void run(PersonalServer server, Listener listener) {
++        String url = server.getUrl(); // the token must not go anywhere else
++        boolean shown = false;
++
++        try {
++            HttpURLConnection connection = open(url + "/api/pair?name=" + URLEncoder.encode(Build.MODEL, "UTF-8"));
++            JSONObject asked = read(connection, 200);
++            String secret = asked.getString("device_code");
++            long end = SystemClock.elapsedRealtime() + asked.getLong("expires_in") * 1_000;
++            long interval = Math.max(1, asked.getLong("interval")) * 1_000;
++            listener.onCode(asked.getString("code"));
++            shown = true;
++
++            while (SystemClock.elapsedRealtime() < end) {
++                Thread.sleep(interval);
++
++                try {
++                    connection = open(url + "/api/pair/token");
++                    connection.setRequestProperty("X-Device-Code", secret);
++                    int code = connection.getResponseCode();
++
++                    if (code == 404) {
++                        break;
++                    }
++
++                    if (code == 200) {
++                        String token = read(connection, 200).getString("token");
++
++                        if (!Thread.currentThread().isInterrupted() && url.equals(server.getUrl())) {
++                            server.setToken(token);
++                            listener.onConnected();
++                        }
++
++                        return;
++                    }
++
++                    connection.disconnect(); // 202: nobody confirmed yet
++                } catch (IOException e) {
++                    Log.e(TAG, e.toString()); // the network may come back before the code expires
++                }
++            }
++
++            listener.onFailed(true);
++        } catch (InterruptedException e) {
++            // replaced by a new code
++        } catch (IOException | JSONException | RuntimeException e) {
++            Log.e(TAG, "Pairing failed: %s", e.toString());
++            listener.onFailed(shown);
++        }
++    }
++
++    private static HttpURLConnection open(String url) throws IOException {
++        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
++        connection.setConnectTimeout(10_000);
++        connection.setReadTimeout(30_000);
++        connection.setInstanceFollowRedirects(false);
++        connection.setRequestMethod("POST");
++        connection.setFixedLengthStreamingMode(0);
++        connection.setDoOutput(true);
++        return connection;
++    }
++
++    private static JSONObject read(HttpURLConnection connection, int expected) throws IOException, JSONException {
++        try {
++            int code = connection.getResponseCode();
++
++            if (code != expected) {
++                throw new IOException("HTTP " + code);
++            }
++
++            try (InputStream in = connection.getInputStream()) {
++                Scanner scanner = new Scanner(in, "UTF-8").useDelimiter("\\A");
++                return new JSONObject(scanner.hasNext() ? scanner.next() : "");
++            }
++        } finally {
++            connection.disconnect();
++        }
++    }
++}
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java
+index be41effee..36af39f66 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServerSettingsPresenter.java
+@@ -38,6 +38,9 @@ public class PersonalServerSettingsPresenter extends BasePresenter<Void> {
+                             return valid;
+                         })));
+ 
++        dialog.appendSingleButton(UiOptionItem.from(getContext().getString(R.string.personal_server_code),
++                option -> connect(server)));
++
+         dialog.appendSingleButton(UiOptionItem.from(token + (server.getToken().isEmpty() ? "" : ": ✓"),
+                 option -> SimpleEditDialog.showPassword(getContext(), token, "", value -> {
+                     server.setToken(value);
+@@ -58,4 +61,52 @@ public class PersonalServerSettingsPresenter extends BasePresenter<Void> {
+ 
+         dialog.showDialog(getContext().getString(R.string.personal_server));
+     }
++
++    /** The site gives the TV its own token once the code is confirmed there. */
++    private void connect(PersonalServer server) {
++        if (server.getUrl().isEmpty()) {
++            MessageHelpers.showMessage(getContext(), R.string.personal_server_no_url);
++            return;
++        }
++
++        Context context = getContext().getApplicationContext();
++        String url = server.getUrl();
++
++        PersonalServerPairing.start(server, new PersonalServerPairing.Listener() {
++            @Override
++            public void onCode(String code) {
++                Utils.post(() -> showCode(code, url));
++            }
++
++            @Override
++            public void onConnected() {
++                Utils.post(() -> {
++                    AppDialogPresenter.instance(context).closeDialog();
++                    MessageHelpers.showMessage(context, R.string.personal_server_connected);
++                    server.sync(true, null);
++                });
++            }
++
++            @Override
++            public void onFailed(boolean expired) {
++                Utils.post(() -> {
++                    if (expired) {
++                        AppDialogPresenter.instance(context).closeDialog();
++                    }
++
++                    MessageHelpers.showMessage(context,
++                            expired ? R.string.personal_server_expired : R.string.personal_server_unreachable);
++                });
++            }
++        });
++    }
++
++    private void showCode(String code, String url) {
++        AppDialogPresenter dialog = AppDialogPresenter.instance(getContext());
++
++        dialog.appendSingleButton(UiOptionItem.from(code, option -> {}));
++        dialog.appendSingleButton(UiOptionItem.from(url.replaceFirst("^https://", "") + "/appairer", option -> {}));
++
++        dialog.showDialog(getContext().getString(R.string.personal_server_type_code));
++    }
+ }
+diff --git a/common/src/main/res/values-fr/personal_server.xml b/common/src/main/res/values-fr/personal_server.xml
+index f666d9e30..db6684b38 100644
+--- a/common/src/main/res/values-fr/personal_server.xml
++++ b/common/src/main/res/values-fr/personal_server.xml
+@@ -11,4 +11,10 @@
+     <string name="personal_server_seen">Marquer vue</string>
+     <string name="personal_server_hide">Masquer</string>
+     <string name="personal_server_clear">Annuler vue ou masquée</string>
++    <string name="personal_server_code">Se connecter avec un code</string>
++    <string name="personal_server_type_code">Saisir ce code sur le site</string>
++    <string name="personal_server_no_url">Saisir d\'abord l\'adresse</string>
++    <string name="personal_server_connected">TV connectée</string>
++    <string name="personal_server_expired">Le code a expiré</string>
++    <string name="personal_server_unreachable">Le serveur ne répond pas</string>
+ </resources>
+diff --git a/common/src/main/res/values/personal_server.xml b/common/src/main/res/values/personal_server.xml
+index 37a89c114..08618866d 100644
+--- a/common/src/main/res/values/personal_server.xml
++++ b/common/src/main/res/values/personal_server.xml
+@@ -11,4 +11,10 @@
+     <string name="personal_server_seen">Mark as watched</string>
+     <string name="personal_server_hide">Hide</string>
+     <string name="personal_server_clear">Cancel watched or hidden</string>
++    <string name="personal_server_code">Connect with a code</string>
++    <string name="personal_server_type_code">Enter this code on the site</string>
++    <string name="personal_server_no_url">Enter the address first</string>
++    <string name="personal_server_connected">TV connected</string>
++    <string name="personal_server_expired">The code has expired</string>
++    <string name="personal_server_unreachable">The server does not answer</string>
+ </resources>
+-- 
+2.47.3
+

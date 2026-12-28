@@ -6,12 +6,13 @@ Ce fork suit [SmartTube](https://github.com/yuliskov/SmartTube) : la dernière v
 | --- | --- |
 | `0001` | Synchro avec [libretube-server](https://github.com/thomasdelorge/libretube-server) : abonnements, vidéos vues et masquées, positions |
 | `0002` | App à part (`org.smarttube.custom`), mise à jour depuis ce dépôt, sans Crashlytics |
+| `0003` | Connexion au serveur par un code validé sur le site |
 
 ## 📺 Installer sur la TV
 
 1. Installer `SmartTube-fork_armeabi-v7a.apk` (Fire TV) de la [dernière publication](https://github.com/thomasdelorge/SmartTube/releases/latest). L'app officielle reste en place.
 2. Reprendre ses réglages : « Sauvegarde/Restauration » dans l'officielle, puis restaurer dans le fork.
-3. « Paramètres » → « Serveur personnel » : adresse `https://…`, jeton de « Mon compte » sur le site, puis « Synchroniser maintenant ».
+3. « Paramètres » → « Serveur personnel » : adresse `https://…`, puis « Se connecter avec un code » et saisir ce code sur le site (« Mon compte » → « Connecter la TV »).
 
 Ensuite l'app se met à jour seule.
 
