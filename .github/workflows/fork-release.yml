@@ -62,6 +62,8 @@ jobs:
           git config user.name fork-ci && git config user.email fork-ci@localhost
           # upstream files use CRLF; a conflict fails loudly: refresh the patch against the new tag
           git am --keep-cr ../fork/fork/*.patch
+          # upstream's Crashlytics: its config has no entry for our app id and would stop the build
+          rm smarttubetv/google-services.json
 
       - name: Set the fork version
         id: version

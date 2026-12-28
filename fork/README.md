@@ -44,5 +44,6 @@ Les fichiers officiels sont en CRLF : les éditer sans convertir leurs fins de l
 ## 🧪 Essayer
 
 - `JAVA_HOME` sur un JDK 17, `sdk.dir` dans `local.properties`.
+- Supprimer `smarttubetv/google-services.json` avant de compiler (sans le commiter), comme le workflow.
 - `./gradlew :common:testStstableDebugUnitTest --tests '*SyncMergeTest'` (les autres tests de `common` échouent aussi sans les patchs).
 - Émulateur Android TV `x86` (API 28) : l'APK n'a pas de `x86_64`. Contre un serveur local, `adb reverse tcp:8765 tcp:8765` et l'adresse `http://127.0.0.1:8765` (seul HTTP accepté).
