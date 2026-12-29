@@ -7,6 +7,7 @@ Ce fork suit [SmartTube](https://github.com/yuliskov/SmartTube) : la dernière v
 | `0001` | Synchro avec [libretube-server](https://github.com/thomasdelorge/libretube-server) : abonnements, vidéos vues et masquées, positions |
 | `0002` | App à part (`org.smarttube.custom`), mise à jour depuis ce dépôt, sans Crashlytics |
 | `0003` | Connexion au serveur par un code validé sur le site |
+| `0004` | Abonnements lus sur le serveur (depuis le cache, puis à jour), « Masquer » en tête du menu |
 
 ## 📺 Installer sur la TV
 
@@ -20,7 +21,8 @@ Ensuite l'app se met à jour seule.
 
 - Envoi et réception au lancement, à la lecture (une fois par minute au plus) et après un choix.
 - La position du serveur ne gagne que si elle est plus récente que la dernière lecture sur la TV.
-- « Masquer » retire la vidéo de l'Accueil, des Abonnements et des suggestions.
+- « Masquer » (appui long sur une vidéo) retire la vidéo de l'Accueil, des Abonnements et des suggestions.
+- Abonnements : la liste vient du serveur (300 vidéos au plus, libretube-server 1.10.0-rc.11 ou plus). Les réglages « masquer » de la TV (shorts, lives, vues) la filtrent.
 - Abonnements **sans compte Google** seulement. Connecté, la liste de Google n'est ni lue ni modifiée.
 
 ## 🚀 Publier

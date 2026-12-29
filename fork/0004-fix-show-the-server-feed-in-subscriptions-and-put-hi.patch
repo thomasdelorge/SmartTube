@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Delorge <contact@thomasdelorge.fr>
+Date: Tue, 29 Dec 2026 01:10:13 +0100
+Subject: [PATCH] fix: show the server feed in subscriptions and put hide first
+
+Without a Google account SmartTube reads every channel on each visit,
+ignores its own hide settings and lists other videos than the site.
+Show the feed of the personal server, from the cache first.
+See home/TODO.md#163.
+
+Signed-off-by: Thomas Delorge <contact@thomasdelorge.fr>
+---
+ .../common/app/models/data/Video.java         |   4 +
+ .../app/presenters/BrowsePresenter.java       |  64 ++++++++++-
+ .../dialogs/menu/VideoMenuPresenter.java      |   8 +-
+ .../common/personalserver/PersonalServer.java | 100 +++++++++++++++++-
+ 4 files changed, 170 insertions(+), 6 deletions(-)
+
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/Video.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/Video.java
+index 63b813326..5d889b13c 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/Video.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/data/Video.java
+@@ -937,6 +937,10 @@ public final class Video {
+         return durationMs;
+     }
+ 
++    public void setDurationMs(long durationMs) {
++        this.durationMs = durationMs;
++    }
++
+     public long getPositionMs() {
+         if (startTimeSeconds > 0) {
+             return startTimeSeconds * 1_000L;
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java
+index 84c1451a8..8dcbc9f8d 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/BrowsePresenter.java
+@@ -652,7 +652,9 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
+         switch (section.getType()) {
+             case BrowseSection.TYPE_GRID:
+             case BrowseSection.TYPE_SHORTS_GRID:
+-                if (mGridMapping.containsKey(section.getId())) {
++                if (section.getId() == MediaGroup.TYPE_SUBSCRIPTIONS && PersonalServer.instance(getContext()).servesFeed()) {
++                    updateServerFeed(section, mGridMapping.get(section.getId()));
++                } else if (mGridMapping.containsKey(section.getId())) {
+                     Observable<MediaGroup> group = mGridMapping.get(section.getId());
+                     updateVideoGrid(section, group, section.isAuthOnly());
+                 } else if (mLocalGridMappings.containsKey(section.getId())) {
+@@ -694,6 +696,59 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
+         getView().showProgressBar(false);
+     }
+ 
++    /** What the TV kept at once, then what the personal server says now. */
++    private void updateServerFeed(BrowseSection section, Observable<MediaGroup> fallback) {
++        disposeActions();
++
++        if (getView() == null) {
++            return;
++        }
++
++        PersonalServer server = PersonalServer.instance(getContext());
++        String cached = server.getCachedFeed();
++
++        if (cached != null) {
++            showServerFeed(section, server.toVideos(cached));
++        } else {
++            VideoGroup empty = VideoGroup.from(section);
++            empty.setAction(VideoGroup.ACTION_REPLACE);
++            getView().updateSection(empty);
++            getView().showProgressBar(true);
++        }
++
++        mActions.add(RxHelper.fromCallable(server::fetchFeed).subscribe(
++                feed -> {
++                    if (cached == null && "[]".equals(feed)) {
++                        updateVideoGrid(section, fallback, false); // nothing there yet
++                    } else if (!feed.equals(cached)
++                            // never under the feet of someone browsing: the next visit shows it
++                            && (mCurrentVideo == null || mCurrentVideo.getPositionInsideGroup() <= 0)) {
++                        showServerFeed(section, server.toVideos(feed));
++                    }
++                },
++                error -> {
++                    Log.e(TAG, "Server feed error: %s", error.getMessage());
++
++                    if (cached == null) {
++                        updateVideoGrid(section, fallback, false);
++                    }
++                }));
++    }
++
++    /** Like any other grid: blocked channels left out, DeArrow applied. */
++    private void showServerFeed(BrowseSection section, List<Video> videos) {
++        VideoGroup videoGroup = VideoGroup.from(section);
++        videoGroup.setAction(VideoGroup.ACTION_REPLACE);
++
++        for (Video video : videos) {
++            videoGroup.add(video);
++        }
++
++        getView().updateSection(videoGroup);
++        getView().showProgressBar(false);
++        mBrowseProcessor.process(videoGroup);
++    }
++
+     private void updateVideoRows(BrowseSection section, Observable<List<MediaGroup>> groups, boolean authCheck) {
+         Log.d(TAG, "loadRowsHeader: Start loading section: " + section.getTitle());
+ 
+@@ -847,6 +902,13 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
+ 
+         MediaGroup mediaGroup = group.getMediaGroup();
+ 
++        if (mediaGroup == null) { // the feed of the personal server comes whole
++            if (showLoading) {
++                getView().showProgressBar(false);
++            }
++            return;
++        }
++
+         Observable<MediaGroup> continuation;
+ 
+         //if (mediaGroup.getType() == MediaGroup.TYPE_SUGGESTIONS) { // Pinned playlist
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java
+index e6414062b..261688869 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/dialogs/menu/VideoMenuPresenter.java
+@@ -186,6 +186,8 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
+ 
+         appendReturnToBackgroundVideoButton();
+ 
++        appendPersonalServerButtons(); // first: at the end of the menu they are off screen
++
+         for (Long menuItem : MainUIData.instance(getContext()).getMenuItemsOrdered()) {
+             MenuAction menuAction = mMenuMapping.get(menuItem);
+             if (menuAction != null) {
+@@ -193,8 +195,6 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
+             }
+         }
+ 
+-        appendPersonalServerButtons();
+-
+         if (!mDialogPresenter.isEmpty()) {
+             String title = mVideo != null ? mVideo.getTitle() : null;
+             // No need to add author because: 1) This could be a channel card. 2) This info isn't so important.
+@@ -209,6 +209,8 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
+ 
+         appendReturnToBackgroundVideoButton();
+ 
++        appendPersonalServerButtons(); // first: at the end of the menu they are off screen
++
+         for (Long menuItem : MainUIData.instance(getContext()).getMenuItemsOrdered()) {
+             MenuAction menuAction = mMenuMapping.get(menuItem);
+             if (menuAction != null && !menuAction.isAuth()) {
+@@ -216,8 +218,6 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
+             }
+         }
+ 
+-        appendPersonalServerButtons();
+-
+         if (!mDialogPresenter.isEmpty()) {
+             String title = mVideo != null ? mVideo.getTitle() : null;
+             mDialogPresenter.showDialog(title);
+diff --git a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java
+index c8ad3053d..7cdf1625d 100644
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/personalserver/PersonalServer.java
+@@ -2,12 +2,15 @@ package com.liskovsoft.smartyoutubetv2.common.personalserver;
+ 
+ import android.content.Context;
+ import android.content.SharedPreferences;
++import android.text.format.DateUtils;
+ 
+ import com.liskovsoft.mediaserviceinterfaces.data.ItemGroup;
+ import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
+ import com.liskovsoft.sharedutils.mylogger.Log;
+ import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
++import com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService;
+ import com.liskovsoft.youtubeapi.channelgroups.ChannelGroupServiceImpl;
++import com.liskovsoft.youtubeapi.service.internal.MediaServiceData;
+ import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
+ 
+ import org.json.JSONArray;
+@@ -46,6 +49,7 @@ public final class PersonalServer {
+     private static final String KEY_PENDING_STATES = "pending_states"; // video id -> body to PUT
+     private static final String KEY_PENDING_VIEWS = "pending_views"; // view id -> body to POST
+     private static final String KEY_SUBSCRIPTIONS = "subscriptions"; // ids of the last sync
++    private static final String KEY_FEED = "feed"; // last answer of /api/feed
+     private static PersonalServer sInstance;
+ 
+     public interface OnResult {
+@@ -127,11 +131,105 @@ public final class PersonalServer {
+                 }
+             }
+             mPrefs.edit().remove(KEY_STATES).remove(KEY_POSITIONS).remove(KEY_LOCAL_AT)
+-                    .remove(KEY_PENDING_STATES).remove(KEY_PENDING_VIEWS).remove(KEY_SUBSCRIPTIONS).apply();
++                    .remove(KEY_PENDING_STATES).remove(KEY_PENDING_VIEWS).remove(KEY_SUBSCRIPTIONS)
++                    .remove(KEY_FEED).apply();
+             mLastSyncMs = 0;
+         }
+     }
+ 
++    // Subscriptions
++
++    /** With a Google account, the subscriptions are Google's. */
++    public boolean servesFeed() {
++        return isConfigured() && !YouTubeServiceManager.instance().getSignInService().isSigned();
++    }
++
++    /** The last feed received, null before the first one with videos. */
++    public String getCachedFeed() {
++        String feed = mPrefs.getString(KEY_FEED, null);
++        return "[]".equals(feed) ? null : feed;
++    }
++
++    /** Blocks: waits for the running sync, so that the choices made here are counted. */
++    public String fetchFeed() throws Exception {
++        return mExecutor.submit(() -> {
++            mRunGeneration = mGeneration;
++
++            try {
++                sendStates();
++                sendViews();
++            } catch (IOException | JSONException e) {
++                Log.e(TAG, "Not sent before the feed: %s", e.toString()); // the list still loads
++            }
++
++            String feed = request("GET", "/api/feed", null);
++            new JSONArray(feed); // not kept if it isn't a feed
++            mPrefs.edit().putString(KEY_FEED, feed).apply();
++            return feed;
++        }).get();
++    }
++
++    /** The videos of a feed, without those the settings of the TV hide from the subscriptions. */
++    public List<Video> toVideos(String feed) {
++        MediaServiceData data = MediaServiceData.instance();
++        boolean noShorts = data.isContentHidden(MediaServiceData.CONTENT_SHORTS_SUBSCRIPTIONS);
++        boolean noLives = data.isContentHidden(MediaServiceData.CONTENT_STREAMS_SUBSCRIPTIONS);
++        boolean noWatched = data.isContentHidden(MediaServiceData.CONTENT_WATCHED_SUBSCRIPTIONS);
++        List<Video> result = new ArrayList<>();
++
++        try {
++            JSONArray items = new JSONArray(feed);
++
++            for (int i = 0; i < items.length(); i++) {
++                JSONObject item = items.getJSONObject(i);
++                String videoId = item.getString("video_id");
++                String local = getState(videoId); // may be newer than the cached feed
++                String state = local != null ? local : item.optString("state");
++                boolean seen = "seen".equals(state);
++                String kind = item.optString("kind");
++
++                if ("hidden".equals(state) || (noWatched && seen) || (noShorts && "short".equals(kind))
++                        || (noLives && "live".equals(kind))) {
++                    continue;
++                }
++
++                Video video = new Video();
++                video.videoId = videoId;
++                video.channelId = item.optString("channel_id");
++                video.title = item.isNull("title") ? videoId : item.getString("title");
++                video.author = item.isNull("channel") ? null : item.getString("channel");
++                video.secondTitle = describeUpload(video.author, item.optLong("uploaded"));
++                video.cardImageUrl = "https://i.ytimg.com/vi/" + videoId + "/mqdefault.jpg";
++                video.isShorts = "short".equals(kind);
++                long durationS = item.optLong("duration_s"); // 0 if unknown
++                video.setDurationMs(durationS > 0 ? durationS * 1_000 : -1);
++                video.badge = durationS > 0 ? DateUtils.formatElapsedTime(durationS) : null;
++
++                if (seen) {
++                    video.percentWatched = 100;
++                } else if ("started".equals(state) && VideoStateService.instance(null) != null
++                        && VideoStateService.instance(null).getByVideoId(videoId) == null) {
++                    video.percentWatched = (float) item.optDouble("progress", 0);
++                } // else left unknown: the list takes what this TV or a newer position says
++                result.add(video);
++            }
++        } catch (JSONException e) {
++            Log.e(TAG, e.getMessage());
++        }
++
++        return result;
++    }
++
++    private static String describeUpload(String channel, long uploadedMs) {
++        String when = uploadedMs > 0 ? DateUtils.getRelativeTimeSpanString(uploadedMs).toString() : null;
++
++        if (channel == null) {
++            return when;
++        }
++
++        return when != null ? channel + " • " + when : channel;
++    }
++
+     // Lookups, used while building the lists
+ 
+     public String getState(String videoId) {
+-- 
+2.47.3
+
